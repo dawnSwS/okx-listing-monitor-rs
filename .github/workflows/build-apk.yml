@@ -1,0 +1,64 @@
+name: Build Android APK (Pure Rust)
+
+on:
+  push:
+    branches: [ main ]
+  workflow_dispatch:
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install CJK font for egui embedding
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y fonts-wqy-microhei
+          mkdir -p assets
+          cp /usr/share/fonts/truetype/wqy/wqy-microhei.ttc assets/cjk.ttc
+          ls -lh assets/cjk.ttc
+
+      - name: Setup Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Cargo dependencies
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/bin/
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          key: ${{ runner.os }}-cargo-apk2-${{ hashFiles('**/Cargo.toml') }}
+
+      - name: Configure Android SDK and NDK
+        run: |
+          echo "ANDROID_SDK_ROOT=${ANDROID_HOME}" >> $GITHUB_ENV
+          NDK_DIR=$(ls -d ${ANDROID_HOME}/ndk/* | sort -V | tail -n 1)
+          echo "ANDROID_NDK_ROOT=${NDK_DIR}" >> $GITHUB_ENV
+          echo "Using ANDROID_HOME=${ANDROID_HOME}"
+          echo "Using ANDROID_NDK_ROOT=${NDK_DIR}"
+
+      - name: Install cargo-apk2
+        run: |
+          if ! command -v cargo-apk2 &> /dev/null; then
+            cargo install cargo-apk2 --locked
+          fi
+
+      - name: Build Android APK
+        run: |
+          cargo apk2 build --release --lib
+          find target -name "*.apk" -ls
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: okx-listing-monitor-apk
+          path: target/release/apk/*.apk
+          if-no-files-found: error

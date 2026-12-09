@@ -1,0 +1,6 @@
+/target
+Cargo.lock
+*.apk
+*.idsig
+*.keystore
+assets/cjk.ttc
