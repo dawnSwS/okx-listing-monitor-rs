@@ -51,6 +51,15 @@ jobs:
             cargo install cargo-apk2 --locked
           fi
 
+      - name: Generate release keystore for APK signing
+        run: |
+          keytool -genkeypair -v \
+            -keystore release.keystore \
+            -alias okxmonitor \
+            -keyalg RSA -keysize 2048 -validity 10000 \
+            -storepass android -keypass android \
+            -dname "CN=OKXMonitor, OU=Dev, O=OKXMonitor, L=NA, ST=NA, C=US"
+
       - name: Build Android APK
         run: |
           cargo apk2 build --release --lib

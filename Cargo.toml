@@ -40,6 +40,10 @@ target_sdk_version = 34
 [package.metadata.android.application]
 label = "OKX 新币监控"
 
+[package.metadata.android.signing.release]
+path = "release.keystore"
+keystore_password = "android"
+
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
 
