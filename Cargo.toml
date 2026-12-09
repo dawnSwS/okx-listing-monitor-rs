@@ -1,6 +1,6 @@
 [package]
 name = "okx_listing_monitor"
-version = "0.2.2"
+version = "0.2.3"
 edition = "2024"
 description = "Pure Rust Android APK for monitoring OKX new listings and Jumpstart announcements via WAF-protected Cloudflare Workers"
 
@@ -34,7 +34,7 @@ codegen-units = 1
 strip = true
 
 [package.metadata.android]
-package = "com.dawnsws.okxmonitor"
+package = "x.bslp"
 apk_name = "okx-listing-monitor"
 resources = "res"
 build_targets = ["aarch64-linux-android"]
