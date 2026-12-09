@@ -1,6 +1,5 @@
 use crate::fetcher::{
-    fetch_all_announcements, Announcement, Category, FetchReport, ListingTimeInfo, RouteMode,
-    TimeFilter,
+    Announcement, Category, FetchReport, ListingTimeInfo, TimeFilter, fetch_all_announcements,
 };
 use chrono::Utc;
 use eframe::egui;
@@ -10,8 +9,8 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 const EMBEDDED_CJK_FONT: &[u8] = include_bytes!("../assets/cjk.ttc");
+const AUTO_REFRESH_SECS: u64 = 60;
 
-// 现代暗黑金融配色板
 const BG_CANVAS: egui::Color32 = egui::Color32::from_rgb(11, 15, 23);
 const BG_PANEL: egui::Color32 = egui::Color32::from_rgb(15, 21, 32);
 const BG_CARD: egui::Color32 = egui::Color32::from_rgb(20, 27, 40);
@@ -29,14 +28,9 @@ pub struct OkxMonitorApp {
     detail_cache: HashMap<String, ListingTimeInfo>,
     known_titles: HashSet<String>,
     selected_category: Category,
-    route_mode: RouteMode,
     time_filter: TimeFilter,
     hide_already_listed: bool,
     hide_unknown_time: bool,
-    show_settings: bool,
-    route_summary: String,
-    keyword: String,
-    auto_refresh_secs: u64,
     last_refresh: Option<Instant>,
     last_refresh_label: String,
     geo_warning: Option<String>,
@@ -56,14 +50,9 @@ impl OkxMonitorApp {
             detail_cache: HashMap::new(),
             known_titles: HashSet::new(),
             selected_category: Category::All,
-            route_mode: RouteMode::Auto,
             time_filter: TimeFilter::Days7,
             hide_already_listed: true,
             hide_unknown_time: false,
-            show_settings: false,
-            route_summary: "等待首次拉取".to_string(),
-            keyword: String::new(),
-            auto_refresh_secs: 60,
             last_refresh: None,
             last_refresh_label: "尚未刷新".to_string(),
             geo_warning: None,
@@ -81,21 +70,17 @@ impl OkxMonitorApp {
             return;
         }
         self.is_loading = true;
-        let mode = self.route_mode;
         let cache_clone = self.detail_cache.clone();
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let report = fetch_all_announcements(mode, cache_clone);
+            let report = fetch_all_announcements(cache_clone);
             let _ = tx.send(report);
         });
     }
 
     fn poll_fetch_result(&mut self) {
-        let result = match &self.rx {
-            Some(rx) => rx.try_recv().ok(),
-            None => None,
-        };
+        let result = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
 
         if let Some(mut report) = result {
             let is_first_load = self.known_titles.is_empty();
@@ -109,7 +94,6 @@ impl OkxMonitorApp {
             self.items = report.items;
             self.detail_cache = report.detail_cache;
             self.geo_warning = report.geo_warning;
-            self.route_summary = report.route_summary;
             self.errors = report.errors;
             self.last_refresh_label = report.fetched_at;
             self.last_refresh = Some(Instant::now());
@@ -123,18 +107,16 @@ impl eframe::App for OkxMonitorApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_fetch_result();
 
-        if self.auto_refresh_secs > 0 && !self.is_loading {
-            if let Some(last) = self.last_refresh {
-                if last.elapsed() >= Duration::from_secs(self.auto_refresh_secs) {
-                    self.trigger_fetch();
-                }
-            }
+        if !self.is_loading
+            && let Some(last) = self.last_refresh
+            && last.elapsed() >= Duration::from_secs(AUTO_REFRESH_SECS)
+        {
+            self.trigger_fetch();
         }
 
         ctx.request_repaint_after(Duration::from_secs(1));
         let now_ts = Utc::now().timestamp();
 
-        // 统计待上市 / 已屏蔽数量
         let upcoming_count = self
             .items
             .iter()
@@ -154,10 +136,8 @@ impl eframe::App for OkxMonitorApp {
         egui::TopBottomPanel::top("top_bar")
             .frame(top_frame)
             .show(ctx, |ui| {
-                // 预留安卓状态栏安全距离
                 ui.add_space(28.0);
 
-                // 第 1 行：品牌标题 + 刷新与设置按钮
                 ui.horizontal(|ui| {
                     ui.label(
                         egui::RichText::new("OKX 新币打新监控")
@@ -181,23 +161,11 @@ impl eframe::App for OkxMonitorApp {
                         if ui.add_enabled(!self.is_loading, refresh_btn).clicked() {
                             self.trigger_fetch();
                         }
-
-                        let cfg_text = if self.show_settings { "收起设置" } else { "设置" };
-                        let cfg_btn = egui::Button::new(
-                            egui::RichText::new(cfg_text).color(TEXT_PRIMARY),
-                        )
-                        .fill(BG_CARD)
-                        .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
-                        .corner_radius(8.0);
-                        if ui.add(cfg_btn).clicked() {
-                            self.show_settings = !self.show_settings;
-                        }
                     });
                 });
 
                 ui.add_space(6.0);
 
-                // 第 2 行：状态摘要条
                 ui.horizontal_wrapped(|ui| {
                     pill_badge(
                         ui,
@@ -206,26 +174,17 @@ impl eframe::App for OkxMonitorApp {
                         egui::Color32::from_rgb(16, 48, 38),
                     );
                     if self.hide_already_listed {
-                        pill_badge(
-                            ui,
-                            &format!("已屏蔽上市 {listed_count}"),
-                            TEXT_MUTED,
-                            BG_CARD,
-                        );
+                        pill_badge(ui, &format!("已屏蔽上市 {listed_count}"), TEXT_MUTED, BG_CARD);
                     }
                     ui.label(
-                        egui::RichText::new(format!(
-                            "更新 {} · {}",
-                            self.last_refresh_label, self.route_summary
-                        ))
-                        .size(12.5)
-                        .color(TEXT_MUTED),
+                        egui::RichText::new(format!("更新 {} · CF Workers", self.last_refresh_label))
+                            .size(12.5)
+                            .color(TEXT_MUTED),
                     );
                 });
 
                 ui.add_space(8.0);
 
-                // 第 3 行：核心过滤（屏蔽已上市 + 时间窗口）
                 ui.horizontal_wrapped(|ui| {
                     let toggle_label = if self.hide_already_listed {
                         "● 屏蔽已上市"
@@ -234,7 +193,7 @@ impl eframe::App for OkxMonitorApp {
                     };
                     let toggle_btn = egui::Button::new(
                         egui::RichText::new(toggle_label)
-                            .size(13.5)
+                            .size(13.0)
                             .color(if self.hide_already_listed {
                                 ACCENT_GREEN
                             } else {
@@ -292,9 +251,11 @@ impl eframe::App for OkxMonitorApp {
                     if ui.add(unk_btn).clicked() {
                         self.hide_unknown_time = !self.hide_unknown_time;
                     }
+                });
 
-                    ui.separator();
+                ui.add_space(6.0);
 
+                ui.horizontal_wrapped(|ui| {
                     for tf in [
                         TimeFilter::Days3,
                         TimeFilter::Days7,
@@ -323,7 +284,6 @@ impl eframe::App for OkxMonitorApp {
 
                 ui.add_space(6.0);
 
-                // 第 4 行：分类标签
                 ui.horizontal_wrapped(|ui| {
                     for cat in [
                         Category::All,
@@ -345,56 +305,6 @@ impl eframe::App for OkxMonitorApp {
                         }
                     }
                 });
-
-                // 可折叠高级设置（线路、轮询、搜索框）
-                if self.show_settings {
-                    ui.add_space(8.0);
-                    egui::Frame::new()
-                        .fill(BG_CARD)
-                        .corner_radius(10.0)
-                        .inner_margin(egui::Margin::same(10))
-                        .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE))
-                        .show(ui, |ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("数据源:").color(TEXT_MUTED));
-                                for mode in
-                                    [RouteMode::Auto, RouteMode::MirrorOnly, RouteMode::WorkerOnly]
-                                {
-                                    if ui
-                                        .selectable_label(self.route_mode == mode, mode.label())
-                                        .clicked()
-                                    {
-                                        self.route_mode = mode;
-                                        self.trigger_fetch();
-                                    }
-                                }
-                            });
-
-                            ui.add_space(4.0);
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label(egui::RichText::new("自动轮询:").color(TEXT_MUTED));
-                                for &(secs, text) in &[(30, "30s"), (60, "60s"), (300, "5m"), (0, "关")]
-                                {
-                                    if ui
-                                        .selectable_label(self.auto_refresh_secs == secs, text)
-                                        .clicked()
-                                    {
-                                        self.auto_refresh_secs = secs;
-                                    }
-                                }
-                            });
-
-                            ui.add_space(6.0);
-                            ui.horizontal(|ui| {
-                                ui.label(egui::RichText::new("关键词:").color(TEXT_MUTED));
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.keyword)
-                                        .hint_text("过滤币种或关键词，如 USDT / Jumpstart")
-                                        .desired_width(f32::INFINITY),
-                                );
-                            });
-                        });
-                }
             });
 
         let central_frame = egui::Frame::new()
@@ -430,45 +340,35 @@ impl eframe::App for OkxMonitorApp {
                     ui.add_space(8.0);
                 }
 
-                if let Some((msg, at)) = &self.copied_hint {
-                    if at.elapsed() < Duration::from_secs(3) {
-                        ui.colored_label(ACCENT_GREEN, msg);
-                        ui.add_space(6.0);
-                    }
+                if let Some((msg, at)) = &self.copied_hint
+                    && at.elapsed() < Duration::from_secs(3)
+                {
+                    ui.colored_label(ACCENT_GREEN, msg);
+                    ui.add_space(6.0);
                 }
 
-                let kw = self.keyword.trim().to_lowercase();
                 let max_age = self.time_filter.max_age_secs();
 
                 let filtered: Vec<&Announcement> = self
                     .items
                     .iter()
                     .filter(|item| {
-                        // 1. 分类过滤
                         if self.selected_category != Category::All
                             && item.category != self.selected_category
                         {
                             return false;
                         }
-                        // 2. 关键词过滤
-                        if !kw.is_empty() && !item.title.to_lowercase().contains(&kw) {
-                            return false;
-                        }
-                        // 3. 屏蔽已上市
                         if self.hide_already_listed && item.is_already_listed(now_ts) {
                             return false;
                         }
-                        // 3.5 屏蔽未标明开盘时间的公告
                         if self.hide_unknown_time && item.listing_ts.is_none() {
                             return false;
                         }
-                        // 4. 发布时间窗口过滤（待上市的始终保留，不受发布时间窗误杀）
-                        if let (Some(limit), None) = (max_age, item.countdown_secs(now_ts)) {
-                            if let Some(pts) = item.published_ts {
-                                if now_ts - pts > limit {
-                                    return false;
-                                }
-                            }
+                        if let (Some(limit), None) = (max_age, item.countdown_secs(now_ts))
+                            && let Some(pts) = item.published_ts
+                            && now_ts - pts > limit
+                        {
+                            return false;
                         }
                         true
                     })
@@ -479,7 +379,7 @@ impl eframe::App for OkxMonitorApp {
                     ui.vertical_centered(|ui| {
                         if self.is_loading {
                             ui.label(
-                                egui::RichText::new("正在拉取公告并解析详细上市时间...")
+                                egui::RichText::new("正在通过 CF Workers 拉取并解析上市时间...")
                                     .size(15.5)
                                     .color(TEXT_MUTED),
                             );
@@ -492,7 +392,7 @@ impl eframe::App for OkxMonitorApp {
                             ui.add_space(6.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "可点击顶部「屏蔽已上市」或放宽时间范围查看历史公告",
+                                    "可关闭「屏蔽已上市」或放宽时间范围查看历史公告",
                                 )
                                 .size(13.5)
                                 .color(TEXT_MUTED),
@@ -528,26 +428,18 @@ impl eframe::App for OkxMonitorApp {
                                 .inner_margin(egui::Margin::same(12));
 
                             card_frame.show(ui, |ui| {
-                                // 顶部徽章行
                                 ui.horizontal_wrapped(|ui| {
                                     if item.is_new {
-                                        pill_badge(
-                                            ui,
-                                            "NEW",
-                                            BG_CANVAS,
-                                            ACCENT_GREEN,
-                                        );
+                                        pill_badge(ui, "NEW", BG_CANVAS, ACCENT_GREEN);
                                     }
 
                                     let (cat_fg, cat_bg) = match item.category {
-                                        Category::Jumpstart => (
-                                            ACCENT_AMBER,
-                                            egui::Color32::from_rgb(66, 46, 12),
-                                        ),
-                                        Category::NewListings => (
-                                            ACCENT_BLUE,
-                                            egui::Color32::from_rgb(14, 45, 70),
-                                        ),
+                                        Category::Jumpstart => {
+                                            (ACCENT_AMBER, egui::Color32::from_rgb(66, 46, 12))
+                                        }
+                                        Category::NewListings => {
+                                            (ACCENT_BLUE, egui::Color32::from_rgb(14, 45, 70))
+                                        }
                                         _ => (TEXT_MUTED, egui::Color32::from_rgb(30, 38, 52)),
                                     };
                                     pill_badge(ui, item.category.short_tag(), cat_fg, cat_bg);
@@ -578,7 +470,6 @@ impl eframe::App for OkxMonitorApp {
 
                                 ui.add_space(6.0);
 
-                                // 公告标题
                                 ui.label(
                                     egui::RichText::new(&item.title)
                                         .size(16.5)
@@ -588,7 +479,6 @@ impl eframe::App for OkxMonitorApp {
 
                                 ui.add_space(6.0);
 
-                                // 详细上市时间 + 发布时间
                                 if let Some(lt) = &item.listing_time_text {
                                     ui.label(
                                         egui::RichText::new(format!("上市时间: {lt}"))
@@ -611,7 +501,6 @@ impl eframe::App for OkxMonitorApp {
 
                                 ui.add_space(8.0);
 
-                                // 底部操作按钮
                                 ui.horizontal(|ui| {
                                     let copy_btn = egui::Button::new(
                                         egui::RichText::new("复制链接")
