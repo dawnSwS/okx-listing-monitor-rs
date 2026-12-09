@@ -152,7 +152,7 @@ const TARGET_PATHS: &[(Category, &str)] = &[
     ),
 ];
 
-fn build_client(timeout_secs: u64) -> Result<Client, String> {
+fn build_client(timeout_secs: u64, allow_invalid_certs: bool) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
@@ -175,6 +175,7 @@ fn build_client(timeout_secs: u64) -> Result<Client, String> {
     Client::builder()
         .use_rustls_tls()
         .tls_built_in_root_certs(true)
+        .danger_accept_invalid_certs(allow_invalid_certs)
         .http1_only()
         .default_headers(headers)
         .timeout(Duration::from_secs(timeout_secs))
@@ -249,7 +250,7 @@ pub fn fetch_all_announcements(
     mut detail_cache: HashMap<String, ListingTimeInfo>,
 ) -> FetchReport {
     let fetched_at = Local::now().format("%H:%M:%S").to_string();
-    let mirror_client = match build_client(10) {
+    let mirror_client = match build_client(10, true) {
         Ok(c) => c,
         Err(e) => {
             return FetchReport {
@@ -262,7 +263,7 @@ pub fn fetch_all_announcements(
             };
         }
     };
-    let worker_client = match build_client(18) {
+    let worker_client = match build_client(18, false) {
         Ok(c) => c,
         Err(e) => {
             return FetchReport {
