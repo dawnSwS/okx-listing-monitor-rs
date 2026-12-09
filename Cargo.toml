@@ -31,6 +31,7 @@ strip = true
 [package.metadata.android]
 package = "com.dawnsws.okxmonitor"
 apk_name = "okx-listing-monitor"
+resources = "res"
 build_targets = ["aarch64-linux-android"]
 
 [package.metadata.android.sdk]
@@ -39,6 +40,7 @@ target_sdk_version = 34
 
 [package.metadata.android.application]
 label = "OKX 新币监控"
+icon = "@mipmap/ic_launcher"
 
 [package.metadata.android.signing.release]
 path = "release.keystore"

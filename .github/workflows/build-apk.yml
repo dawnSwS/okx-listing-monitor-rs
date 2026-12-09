@@ -11,7 +11,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Verify Cloudflare WAF & Workers relay protection
         env:
@@ -39,7 +39,7 @@ jobs:
           targets: aarch64-linux-android
 
       - name: Cache Cargo dependencies
-        uses: actions/cache@v4
+        uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/bin/
@@ -79,8 +79,15 @@ jobs:
           cargo apk2 build --release --lib
           find target -name "*.apk" -ls
 
+      - name: Verify APK launcher activity and icon
+        run: |
+          AAPT2=$(ls -d ${ANDROID_HOME}/build-tools/*/aapt2 | sort -V | tail -n 1)
+          APK_FILE=$(ls target/release/apk/*.apk | head -n 1)
+          echo "Inspecting ${APK_FILE} with ${AAPT2}"
+          "${AAPT2}" dump badging "${APK_FILE}" | grep -E "package:|application-label|application-icon|launchable-activity"
+
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: okx-listing-monitor-apk
           path: target/release/apk/*.apk
