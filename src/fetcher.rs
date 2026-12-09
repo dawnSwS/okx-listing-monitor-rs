@@ -173,6 +173,9 @@ fn build_client(timeout_secs: u64) -> Result<Client, String> {
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
 
     Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(true)
+        .http1_only()
         .default_headers(headers)
         .timeout(Duration::from_secs(timeout_secs))
         .connect_timeout(Duration::from_secs(8))
@@ -200,7 +203,7 @@ fn fetch_raw_html(
         req = req.header(h_name, h_val);
     }
 
-    let resp = req.send().map_err(|e| format!("网络请求失败: {e}"))?;
+    let resp = req.send().map_err(|e| format!("网络请求失败: {}", format_error_chain(&e)))?;
     let final_url = resp.url().to_string();
     let upstream_hdr = resp
         .headers()
@@ -854,4 +857,14 @@ fn normalize_help_url_and_path(raw: &str, link_base: &str) -> (String, String) {
         let path = format!("/zh-hans/help/{raw}");
         (format!("{link_base}{path}"), path)
     }
+}
+
+fn format_error_chain(err: &dyn std::error::Error) -> String {
+    let mut parts = vec![err.to_string()];
+    let mut cur = err.source();
+    while let Some(next) = cur {
+        parts.push(next.to_string());
+        cur = next.source();
+    }
+    parts.join(" -> ")
 }

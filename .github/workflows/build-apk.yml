@@ -24,6 +24,10 @@ jobs:
           fi
           WITH_HDR_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "x-okx-relay-key: ${OKX_RELAY_KEY}" "https://okx-relay.xkmcr.indevs.in/zh-hans/help/section/announcements-new-listings")
           echo "With secret header HTTP status: ${WITH_HDR_CODE}"
+          MIRROR_LIST_CODE=$(curl -s -L -o /dev/null -w "%{http_code} %{url_effective}" -A "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36" "https://www.ouchyi.support/zh-hans/help/section/announcements-new-listings")
+          echo "Mirror section probe: ${MIRROR_LIST_CODE}"
+          MIRROR_ART_CODE=$(curl -s -L -o /dev/null -w "%{http_code} %{url_effective}" -A "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36" "https://www.ouchyi.support/zh-hans/help/okx-to-list-zkusd-zetausd-memeusd-x-perps")
+          echo "Mirror article probe: ${MIRROR_ART_CODE}"
 
       - name: Install CJK font for egui embedding
         run: |
