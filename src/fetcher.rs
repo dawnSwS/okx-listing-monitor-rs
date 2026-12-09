@@ -13,34 +13,6 @@ const OKX_WEB_ORIGIN: &str = "https://www.okx.com";
 const RELAY_HEADER_NAME: &str = "x-okx-relay-key";
 const RELAY_HEADER_KEY: Option<&str> = option_env!("OKX_RELAY_KEY");
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TimeFilter {
-    Days3,
-    Days7,
-    Days30,
-    All,
-}
-
-impl TimeFilter {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Days3 => "近3天",
-            Self::Days7 => "近7天",
-            Self::Days30 => "近30天",
-            Self::All => "全部时间",
-        }
-    }
-
-    pub fn max_age_secs(self) -> Option<i64> {
-        match self {
-            Self::Days3 => Some(3 * 86_400),
-            Self::Days7 => Some(7 * 86_400),
-            Self::Days30 => Some(30 * 86_400),
-            Self::All => None,
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ListingTimeInfo {
     pub listing_ts: Option<i64>,
@@ -257,7 +229,11 @@ pub fn fetch_all_announcements(
             (Some(da), Some(db)) => da.cmp(&db),
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (None, None) => b.published_ts.cmp(&a.published_ts),
+            (None, None) => {
+                let a_recent = a.listing_ts.or(a.published_ts);
+                let b_recent = b.listing_ts.or(b.published_ts);
+                b_recent.cmp(&a_recent)
+            }
         }
     });
 

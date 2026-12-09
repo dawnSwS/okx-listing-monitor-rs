@@ -1,5 +1,5 @@
 use crate::fetcher::{
-    Announcement, FetchReport, ListingTimeInfo, TimeFilter, fetch_all_announcements,
+    Announcement, FetchReport, ListingTimeInfo, fetch_all_announcements,
 };
 use chrono::Utc;
 use eframe::egui;
@@ -28,7 +28,6 @@ pub struct OkxMonitorApp {
     detail_cache: HashMap<String, ListingTimeInfo>,
     known_titles: HashSet<String>,
     filtered_non_perp: usize,
-    time_filter: TimeFilter,
     hide_already_listed: bool,
     hide_unknown_time: bool,
     last_refresh: Option<Instant>,
@@ -50,7 +49,6 @@ impl OkxMonitorApp {
             detail_cache: HashMap::new(),
             known_titles: HashSet::new(),
             filtered_non_perp: 0,
-            time_filter: TimeFilter::Days30,
             hide_already_listed: true,
             hide_unknown_time: false,
             last_refresh: None,
@@ -271,34 +269,7 @@ impl eframe::App for OkxMonitorApp {
                     }
                 });
 
-                ui.add_space(6.0);
 
-                ui.horizontal_wrapped(|ui| {
-                    for tf in [
-                        TimeFilter::Days3,
-                        TimeFilter::Days7,
-                        TimeFilter::Days30,
-                        TimeFilter::All,
-                    ] {
-                        let active = self.time_filter == tf;
-                        let btn = egui::Button::new(
-                            egui::RichText::new(tf.label()).size(13.0).color(if active {
-                                TEXT_PRIMARY
-                            } else {
-                                TEXT_MUTED
-                            }),
-                        )
-                        .fill(if active {
-                            egui::Color32::from_rgb(30, 58, 95)
-                        } else {
-                            BG_CARD
-                        })
-                        .corner_radius(14.0);
-                        if ui.add(btn).clicked() {
-                            self.time_filter = tf;
-                        }
-                    }
-                });
             });
 
         let central_frame = egui::Frame::new()
@@ -341,8 +312,6 @@ impl eframe::App for OkxMonitorApp {
                     ui.add_space(6.0);
                 }
 
-                let max_age = self.time_filter.max_age_secs();
-
                 let filtered: Vec<&Announcement> = self
                     .items
                     .iter()
@@ -351,12 +320,6 @@ impl eframe::App for OkxMonitorApp {
                             return false;
                         }
                         if self.hide_unknown_time && item.listing_ts.is_none() {
-                            return false;
-                        }
-                        if let (Some(limit), None) = (max_age, item.countdown_secs(now_ts))
-                            && let Some(pts) = item.published_ts
-                            && now_ts - pts > limit
-                        {
                             return false;
                         }
                         true
