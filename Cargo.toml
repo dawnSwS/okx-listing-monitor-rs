@@ -1,6 +1,6 @@
 [package]
 name = "okx_listing_monitor"
-version = "0.2.3"
+version = "0.2.4"
 edition = "2024"
 description = "Pure Rust Android APK for monitoring OKX new listings and Jumpstart announcements via WAF-protected Cloudflare Workers"
 
@@ -60,10 +60,6 @@ intent_filter = [
 meta_data = [
   { name = "android.app.lib_name", value = "okx_listing_monitor" }
 ]
-
-[package.metadata.android.signing.release]
-path = "release.keystore"
-keystore_password = "android"
 
 [[package.metadata.android.uses_permission]]
 name = "android.permission.INTERNET"
