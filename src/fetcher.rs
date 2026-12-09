@@ -514,14 +514,14 @@ fn build_listing_info(
 }
 
 fn parse_announcements_from_html(html: &str) -> Vec<Announcement> {
-    let items = extract_from_embedded_json(html, category);
+    let items = extract_from_embedded_json(html);
     if !items.is_empty() {
         return items;
     }
-    extract_from_html_links(html, category)
+    extract_from_html_links(html)
 }
 
-fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcement> {
+fn extract_from_embedded_json(html: &str) -> Vec<Announcement> {
     let script_re = Regex::new(
         r#"(?s)<script[^>]+id=["'](?:appState|__NEXT_DATA__)["'][^>]*>(.*?)</script>"#,
     )
@@ -535,7 +535,7 @@ fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcemen
             if let Some(raw_json) = caps.get(1)
                 && let Ok(val) = serde_json::from_str::<Value>(raw_json.as_str().trim())
             {
-                collect_articles_recursive(&val, category, &mut out, &mut seen);
+                collect_articles_recursive(&val, &mut out, &mut seen);
             }
         }
     }
@@ -545,14 +545,13 @@ fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcemen
 
 fn collect_articles_recursive(
     val: &Value,
-    category: Category,
     out: &mut Vec<Announcement>,
     seen: &mut HashSet<String>,
 ) {
     match val {
         Value::Array(arr) => {
             for v in arr {
-                collect_articles_recursive(v, category, out, seen);
+                collect_articles_recursive(v, out, seen);
             }
         }
         Value::Object(map) => {
@@ -591,7 +590,7 @@ fn collect_articles_recursive(
             }
 
             for v in map.values() {
-                collect_articles_recursive(v, category, out, seen);
+                collect_articles_recursive(v, out, seen);
             }
         }
         _ => {}
@@ -635,7 +634,7 @@ fn format_timestamp_ms(ts: i64) -> Option<(String, i64)> {
     Some((dt.format("%Y-%m-%d %H:%M").to_string(), dt.timestamp()))
 }
 
-fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> {
+fn extract_from_html_links(html: &str) -> Vec<Announcement> {
     let Ok(link_re) = Regex::new(r#"(?s)<a[^>]+href=["']([^"']*/help/[^"']+)["'][^>]*>(.*?)</a>"#)
     else {
         return Vec::new();
