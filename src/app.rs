@@ -104,7 +104,7 @@ impl OkxMonitorApp {
 }
 
 impl eframe::App for OkxMonitorApp {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.poll_fetch_result();
 
         if !self.is_loading
@@ -114,7 +114,7 @@ impl eframe::App for OkxMonitorApp {
             self.trigger_fetch();
         }
 
-        ctx.request_repaint_after(Duration::from_secs(1));
+        ui.ctx().request_repaint_after(Duration::from_secs(1));
         let now_ts = Utc::now().timestamp();
 
         let upcoming_count = self
@@ -133,9 +133,9 @@ impl eframe::App for OkxMonitorApp {
             .inner_margin(egui::Margin::symmetric(14, 10))
             .stroke(egui::Stroke::new(1.0, BORDER_SUBTLE));
 
-        egui::TopBottomPanel::top("top_bar")
+        egui::Panel::top("top_bar")
             .frame(top_frame)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 ui.add_space(28.0);
 
                 ui.horizontal(|ui| {
@@ -313,7 +313,7 @@ impl eframe::App for OkxMonitorApp {
 
         egui::CentralPanel::default()
             .frame(central_frame)
-            .show(ctx, |ui| {
+            .show(ui, |ui| {
                 if let Some(warn) = &self.geo_warning {
                     egui::Frame::new()
                         .fill(egui::Color32::from_rgb(56, 38, 12))
@@ -512,7 +512,7 @@ impl eframe::App for OkxMonitorApp {
                                     .corner_radius(8.0);
 
                                     if ui.add(copy_btn).clicked() {
-                                        ctx.copy_text(item.url.clone());
+                                        ui.ctx().copy_text(item.url.clone());
                                         self.copied_hint = Some((
                                             "已复制公告链接到剪贴板".to_string(),
                                             Instant::now(),
@@ -579,15 +579,17 @@ fn setup_cjk_fonts(ctx: &egui::Context) {
 }
 
 fn setup_mobile_theme(ctx: &egui::Context) {
+    ctx.set_theme(egui::Theme::Dark);
+
     let mut visuals = egui::Visuals::dark();
     visuals.panel_fill = BG_CANVAS;
     visuals.window_fill = BG_PANEL;
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.inactive.bg_fill = BG_CARD;
     visuals.widgets.hovered.bg_fill = egui::Color32::from_rgb(30, 41, 59);
-    ctx.set_visuals(visuals);
+    ctx.set_visuals_of(egui::Theme::Dark, visuals);
 
-    let mut style = (*ctx.style()).clone();
+    let mut style = (*ctx.style_of(egui::Theme::Dark)).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 6.0);
     style.spacing.button_padding = egui::vec2(10.0, 6.0);
     style.text_styles.insert(
@@ -602,5 +604,5 @@ fn setup_mobile_theme(ctx: &egui::Context) {
         egui::TextStyle::Heading,
         egui::FontId::new(20.0, egui::FontFamily::Proportional),
     );
-    ctx.set_style(style);
+    ctx.set_style_of(egui::Theme::Dark, style);
 }
