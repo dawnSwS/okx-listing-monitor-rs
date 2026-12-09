@@ -89,13 +89,13 @@ jobs:
       - name: Verify APK launcher activity and icon
         run: |
           AAPT2=$(ls -d ${ANDROID_HOME}/build-tools/*/aapt2 | sort -V | tail -n 1)
-          APK_FILE=$(ls target/release/apk/*.apk | head -n 1)
+          APK_FILE="target/release/apk/okx-listing-monitor.apk"
           echo "Inspecting ${APK_FILE} with ${AAPT2}"
           "${AAPT2}" dump badging "${APK_FILE}" | grep -E "package:|application-label|application-icon|launchable-activity"
 
       - name: Upload APK artifact
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
-          name: okx-listing-monitor-apk
-          path: target/release/apk/*.apk
+          path: target/release/apk/okx-listing-monitor.apk
+          archive: false
           if-no-files-found: error
