@@ -85,6 +85,7 @@ pub struct Announcement {
     pub listing_ts: Option<i64>,
     pub listing_time_text: Option<String>,
     pub category: Category,
+    pub categories: Vec<Category>,
     pub is_new: bool,
 }
 
@@ -97,6 +98,12 @@ impl Announcement {
         self.listing_ts
             .map(|lts| lts - now_ts)
             .filter(|&diff| diff > 0)
+    }
+
+    pub fn matches_category(&self, selected: Category) -> bool {
+        selected == Category::All
+            || self.category == selected
+            || self.categories.contains(&selected)
     }
 }
 
@@ -218,8 +225,8 @@ pub fn fetch_all_announcements(
         }
     };
 
-    let mut all_items = Vec::new();
-    let mut seen_keys = HashSet::new();
+    let mut all_items: Vec<Announcement> = Vec::new();
+    let mut seen_index: HashMap<String, usize> = HashMap::new();
     let mut geo_warning = None;
     let mut errors = Vec::new();
     let ts = Local::now().timestamp_millis();
@@ -240,8 +247,25 @@ pub fn fetch_all_announcements(
                     ));
                 }
                 for item in parsed {
-                    let dedup_key = format!("{}|{}", item.category.short_tag(), item.title);
-                    if seen_keys.insert(dedup_key) {
+                    let dedup_key = if !item.path.is_empty() {
+                        item.path.trim_end_matches('/').to_lowercase()
+                    } else {
+                        item.title.trim().to_lowercase()
+                    };
+                    if let Some(&idx) = seen_index.get(&dedup_key) {
+                        let existing = &mut all_items[idx];
+                        if !existing.categories.contains(&item.category) {
+                            existing.categories.push(item.category);
+                        }
+                        if existing.published.is_empty() && !item.published.is_empty() {
+                            existing.published = item.published;
+                        }
+                        if existing.published_ts.is_none() && item.published_ts.is_some() {
+                            existing.published_ts = item.published_ts;
+                        }
+                    } else {
+                        let idx = all_items.len();
+                        seen_index.insert(dedup_key, idx);
                         all_items.push(item);
                     }
                 }
@@ -593,6 +617,7 @@ fn collect_articles_recursive(
                         listing_ts: None,
                         listing_time_text: None,
                         category,
+                        categories: vec![category],
                         is_new: false,
                     });
                 }
@@ -683,6 +708,7 @@ fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> 
                 listing_ts: None,
                 listing_time_text: None,
                 category,
+                categories: vec![category],
                 is_new: false,
             });
         }

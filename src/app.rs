@@ -362,9 +362,7 @@ impl eframe::App for OkxMonitorApp {
                     .items
                     .iter()
                     .filter(|item| {
-                        if self.selected_category != Category::All
-                            && item.category != self.selected_category
-                        {
+                        if !item.matches_category(self.selected_category) {
                             return false;
                         }
                         if self.hide_already_listed && item.is_already_listed(now_ts) {
