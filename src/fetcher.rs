@@ -816,17 +816,18 @@ fn extract_from_html_links(html: &str, category: Category, link_base: &str) -> V
             .replace("&quot;", "\"")
             .replace("&#39;", "'");
 
-        if title.chars().count() < 8 {
+        let (clean_title, published, published_ts) = split_trailing_publish_date(&title);
+        if clean_title.chars().count() < 6 {
             continue;
         }
         let (url, path) = normalize_help_url_and_path(href, link_base);
         if seen.insert(url.clone()) {
             out.push(Announcement {
-                title,
+                title: clean_title,
                 url,
                 path,
-                published: String::new(),
-                published_ts: None,
+                published,
+                published_ts,
                 listing_ts: None,
                 listing_time_text: None,
                 category,
@@ -868,4 +869,64 @@ fn format_error_chain(err: &dyn std::error::Error) -> String {
         cur = next.source();
     }
     parts.join(" -> ")
+}
+
+/// 从 HTML 链接文本末尾剥离 OKX 附加的发布日期（如 "2026年11月26日 发布于 2026年11月26日" 或 "Nov 26, 2026 Published on Nov 26, 2026"）
+fn split_trailing_publish_date(raw_title: &str) -> (String, String, Option<i64>) {
+    let utc8 = FixedOffset::east_opt(8 * 3600).unwrap();
+
+    // 1. 中文格式：... 2026年11月26日 发布于 2026年11月26日  或  ... 发布于 2026年11月26日  或  ... 2026年11月26日
+    let zh_re = Regex::new(
+        r"(?s)\s*(?:(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*)?(?:发布于\s*)?(20\d{2})\s*年\s*(\d{1,2})\s*月\s*(\d{1,2})\s*日\s*$",
+    )
+    .unwrap();
+    if let Some(c) = zh_re.captures(raw_title) {
+        let m = c.get(0).unwrap();
+        let y: i32 = c[4].parse().unwrap_or(2026);
+        let mo: u32 = c[5].parse().unwrap_or(1);
+        let d: u32 = c[6].parse().unwrap_or(1);
+        let clean = raw_title[..m.start()].trim().to_string();
+        if let Some(date) = NaiveDate::from_ymd_opt(y, mo, d) {
+            if let Some(dt) = date.and_hms_opt(12, 0, 0) {
+                if let Some(local_dt) = utc8.from_local_datetime(&dt).single() {
+                    return (
+                        clean,
+                        format!("{y:04}-{mo:02}-{d:02}"),
+                        Some(local_dt.timestamp()),
+                    );
+                }
+            }
+        }
+        return (clean, format!("{y:04}-{mo:02}-{d:02}"), None);
+    }
+
+    // 2. 英文格式：... Nov 26, 2026 Published on Nov 26, 2026
+    let en_re = Regex::new(
+        r"(?is)\s*(?:(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+\d{1,2},?\s+20\d{2}\s*)?(?:Published\s+on\s+)?(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*\.?\s+(\d{1,2}),?\s+(20\d{2})\s*$",
+    )
+    .unwrap();
+    if let Some(c) = en_re.captures(raw_title) {
+        let m = c.get(0).unwrap();
+        let clean = raw_title[..m.start()].trim().to_string();
+        if let (Some(mo), Ok(d), Ok(y)) = (
+            parse_en_month(&c[1]),
+            c[2].parse::<u32>(),
+            c[3].parse::<i32>(),
+        ) {
+            if let Some(date) = NaiveDate::from_ymd_opt(y, mo, d) {
+                if let Some(dt) = date.and_hms_opt(12, 0, 0) {
+                    if let Some(local_dt) = utc8.from_local_datetime(&dt).single() {
+                        return (
+                            clean,
+                            format!("{y:04}-{mo:02}-{d:02}"),
+                            Some(local_dt.timestamp()),
+                        );
+                    }
+                }
+            }
+        }
+        return (clean, String::new(), None);
+    }
+
+    (raw_title.trim().to_string(), String::new(), None)
 }

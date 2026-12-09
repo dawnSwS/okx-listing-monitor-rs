@@ -32,6 +32,7 @@ pub struct OkxMonitorApp {
     route_mode: RouteMode,
     time_filter: TimeFilter,
     hide_already_listed: bool,
+    hide_unknown_time: bool,
     show_settings: bool,
     route_summary: String,
     keyword: String,
@@ -58,6 +59,7 @@ impl OkxMonitorApp {
             route_mode: RouteMode::Auto,
             time_filter: TimeFilter::Days7,
             hide_already_listed: true,
+            hide_unknown_time: false,
             show_settings: false,
             route_summary: "等待首次拉取".to_string(),
             keyword: String::new(),
@@ -258,6 +260,39 @@ impl eframe::App for OkxMonitorApp {
                         self.hide_already_listed = !self.hide_already_listed;
                     }
 
+                    let unk_label = if self.hide_unknown_time {
+                        "● 屏蔽无开盘时间"
+                    } else {
+                        "○ 含无开盘时间"
+                    };
+                    let unk_btn = egui::Button::new(
+                        egui::RichText::new(unk_label)
+                            .size(13.0)
+                            .color(if self.hide_unknown_time {
+                                ACCENT_AMBER
+                            } else {
+                                TEXT_MUTED
+                            }),
+                    )
+                    .fill(if self.hide_unknown_time {
+                        egui::Color32::from_rgb(56, 42, 14)
+                    } else {
+                        BG_CARD
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if self.hide_unknown_time {
+                            ACCENT_AMBER
+                        } else {
+                            BORDER_SUBTLE
+                        },
+                    ))
+                    .corner_radius(16.0);
+
+                    if ui.add(unk_btn).clicked() {
+                        self.hide_unknown_time = !self.hide_unknown_time;
+                    }
+
                     ui.separator();
 
                     for tf in [
@@ -421,6 +456,10 @@ impl eframe::App for OkxMonitorApp {
                         }
                         // 3. 屏蔽已上市
                         if self.hide_already_listed && item.is_already_listed(now_ts) {
+                            return false;
+                        }
+                        // 3.5 屏蔽未标明开盘时间的公告
+                        if self.hide_unknown_time && item.listing_ts.is_none() {
                             return false;
                         }
                         // 4. 发布时间窗口过滤（待上市的始终保留，不受发布时间窗误杀）
