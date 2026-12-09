@@ -13,6 +13,12 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v6
 
+      - name: Setup JDK 25 (required for ML-DSA PQC apksigner)
+        uses: actions/setup-java@v5
+        with:
+          distribution: 'temurin'
+          java-version: '25'
+
       - name: Verify Cloudflare WAF & Workers relay protection
         env:
           OKX_RELAY_KEY: ${{ secrets.OKX_RELAY_KEY }}
@@ -77,28 +83,77 @@ jobs:
         run: |
           cargo clippy --lib -- -D warnings
 
-      - name: Restore release keystore from GitHub Secrets
+      - name: Restore classical and PQC hybrid keystores from GitHub Secrets
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_HYBRID_KEYSTORE_BASE64: ${{ secrets.ANDROID_HYBRID_KEYSTORE_BASE64 }}
         run: |
           echo "${ANDROID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/release.keystore"
-          chmod 600 "${RUNNER_TEMP}/release.keystore"
+          echo "${ANDROID_HYBRID_KEYSTORE_BASE64}" | base64 -d > "${RUNNER_TEMP}/hybrid.p12"
+          chmod 600 "${RUNNER_TEMP}/release.keystore" "${RUNNER_TEMP}/hybrid.p12"
 
-      - name: Build signed Android APK
+      - name: Build Android APK
         env:
           OKX_RELAY_KEY: ${{ secrets.OKX_RELAY_KEY }}
           CARGO_APK_RELEASE_KEYSTORE: ${{ runner.temp }}/release.keystore
           CARGO_APK_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
         run: |
           cargo apk2 build --release --lib
-          find target/release/apk -name "*.apk" -ls
 
-      - name: Verify APK manifest and persistent signature
+      - name: Re-align and sign with APK Signature Scheme v3.2 (Hybrid Classical + ML-DSA-65)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_HYBRID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_HYBRID_KEYSTORE_PASSWORD }}
+        run: |
+          BUILD_TOOLS=$(ls -d ${ANDROID_HOME}/build-tools/* | sort -V | tail -n 1)
+          ZIPALIGN="${BUILD_TOOLS}/zipalign"
+          APKSIGNER="${BUILD_TOOLS}/apksigner"
+          echo "Using Build-Tools: ${BUILD_TOOLS}"
+          java -version
+
+          # Cleanly align the unsigned intermediate APK
+          "${ZIPALIGN}" -f -p 4 \
+            target/release/apk/okx-listing-monitor-unaligned.apk \
+            "${RUNNER_TEMP}/okx-listing-monitor-aligned.apk"
+
+          # Generate rotation lineages from persistent standalone RSA key to hybrid EC + ML-DSA-65 keys
+          "${APKSIGNER}" rotate \
+            --out "${RUNNER_TEMP}/classical-lineage" \
+            --old-signer --ks "${RUNNER_TEMP}/release.keystore" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --set-rollback false \
+            --new-signer --ks "${RUNNER_TEMP}/hybrid.p12" --ks-key-alias hybrid-classical --ks-pass env:ANDROID_HYBRID_KEYSTORE_PASSWORD
+
+          "${APKSIGNER}" rotate \
+            --out "${RUNNER_TEMP}/pqc-lineage" \
+            --old-signer --ks "${RUNNER_TEMP}/release.keystore" --ks-pass env:ANDROID_KEYSTORE_PASSWORD --set-rollback false \
+            --new-signer --ks "${RUNNER_TEMP}/hybrid.p12" --ks-key-alias hybrid-pqc --ks-pass env:ANDROID_HYBRID_KEYSTORE_PASSWORD
+
+          # Sign with v2/v3.0 classical fallback + v3.2 hybrid (EC secp521r1 + ML-DSA-65)
+          "${APKSIGNER}" sign \
+            --ks "${RUNNER_TEMP}/release.keystore" \
+            --ks-pass env:ANDROID_KEYSTORE_PASSWORD \
+            --next-signer \
+            --ks "${RUNNER_TEMP}/hybrid.p12" \
+            --ks-key-alias hybrid-classical \
+            --ks-pass env:ANDROID_HYBRID_KEYSTORE_PASSWORD \
+            --signer-lineage "${RUNNER_TEMP}/classical-lineage" \
+            --hybrid-signer-role classical \
+            --next-signer \
+            --ks "${RUNNER_TEMP}/hybrid.p12" \
+            --ks-key-alias hybrid-pqc \
+            --ks-pass env:ANDROID_HYBRID_KEYSTORE_PASSWORD \
+            --signer-lineage "${RUNNER_TEMP}/pqc-lineage" \
+            --hybrid-signer-role pqc \
+            --out target/release/apk/okx-listing-monitor.apk \
+            "${RUNNER_TEMP}/okx-listing-monitor-aligned.apk"
+
+          ls -lh target/release/apk/okx-listing-monitor.apk
+
+      - name: Verify APK manifest and v3.2 hybrid PQC signature
         run: |
           BUILD_TOOLS=$(ls -d ${ANDROID_HOME}/build-tools/* | sort -V | tail -n 1)
           APK_FILE="target/release/apk/okx-listing-monitor.apk"
           "${BUILD_TOOLS}/aapt2" dump badging "${APK_FILE}" | grep -E "package:|application-label|application-icon|launchable-activity"
-          "${BUILD_TOOLS}/apksigner" verify --print-certs "${APK_FILE}"
+          "${BUILD_TOOLS}/apksigner" verify --verbose --print-certs "${APK_FILE}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v7
