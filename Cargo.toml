@@ -1,6 +1,6 @@
 [package]
 name = "okx_listing_monitor"
-version = "0.2.5"
+version = "0.3.0"
 edition = "2024"
 description = "Pure Rust Android APK for monitoring OKX new listings and Jumpstart announcements via WAF-protected Cloudflare Workers"
 
@@ -44,12 +44,12 @@ min_sdk_version = 24
 target_sdk_version = 34
 
 [package.metadata.android.application]
-label = "OKX 新币监控"
+label = "OKX 永续监控"
 icon = "@mipmap/ic_launcher"
 
 [[package.metadata.android.application.activity]]
 name = "android.app.NativeActivity"
-label = "OKX 新币监控"
+label = "OKX 永续监控"
 exported = true
 config_changes = "orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
 window_soft_input_mode = "stateAlwaysHidden|adjustResize"

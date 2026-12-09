@@ -41,34 +41,6 @@ impl TimeFilter {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum Category {
-    All,
-    NewListings,
-    Jumpstart,
-    Latest,
-}
-
-impl Category {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::NewListings => "新币上线",
-            Self::Jumpstart => "Jumpstart",
-            Self::Latest => "最新公告",
-        }
-    }
-
-    pub fn short_tag(self) -> &'static str {
-        match self {
-            Self::All => "全部",
-            Self::NewListings => "新币",
-            Self::Jumpstart => "打新",
-            Self::Latest => "最新",
-        }
-    }
-}
-
 #[derive(Debug, Clone)]
 pub struct ListingTimeInfo {
     pub listing_ts: Option<i64>,
@@ -84,8 +56,6 @@ pub struct Announcement {
     pub published_ts: Option<i64>,
     pub listing_ts: Option<i64>,
     pub listing_time_text: Option<String>,
-    pub category: Category,
-    pub categories: Vec<Category>,
     pub is_new: bool,
 }
 
@@ -99,37 +69,19 @@ impl Announcement {
             .map(|lts| lts - now_ts)
             .filter(|&diff| diff > 0)
     }
-
-    pub fn matches_category(&self, selected: Category) -> bool {
-        selected == Category::All
-            || self.category == selected
-            || self.categories.contains(&selected)
-    }
 }
 
 #[derive(Debug, Clone)]
 pub struct FetchReport {
     pub items: Vec<Announcement>,
     pub detail_cache: HashMap<String, ListingTimeInfo>,
+    pub filtered_non_perp: usize,
     pub geo_warning: Option<String>,
     pub errors: Vec<String>,
     pub fetched_at: String,
 }
 
-const TARGET_PATHS: &[(Category, &str)] = &[
-    (
-        Category::NewListings,
-        "/zh-hans/help/section/announcements-new-listings",
-    ),
-    (
-        Category::Jumpstart,
-        "/zh-hans/help/section/announcements-jumpstart",
-    ),
-    (
-        Category::Latest,
-        "/zh-hans/help/section/announcements-latest-announcements",
-    ),
-];
+const NEW_LISTINGS_PATH: &str = "/zh-hans/help/section/announcements-new-listings";
 
 fn build_client() -> Result<Client, String> {
     let mut headers = HeaderMap::new();
@@ -218,6 +170,7 @@ pub fn fetch_all_announcements(
             return FetchReport {
                 items: Vec::new(),
                 detail_cache,
+                filtered_non_perp: 0,
                 geo_warning: None,
                 errors: vec![e],
                 fetched_at,
@@ -226,55 +179,44 @@ pub fn fetch_all_announcements(
     };
 
     let mut all_items: Vec<Announcement> = Vec::new();
-    let mut seen_index: HashMap<String, usize> = HashMap::new();
+    let mut seen_keys: HashMap<String, ()> = HashMap::new();
+    let mut filtered_non_perp = 0usize;
     let mut geo_warning = None;
     let mut errors = Vec::new();
     let ts = Local::now().timestamp_millis();
 
-    for &(category, path) in TARGET_PATHS {
-        match fetch_via_worker(&client, path, ts) {
-            Ok((html, is_us_redirect)) => {
-                if is_us_redirect {
-                    geo_warning = Some(
-                        "检测到中转出口被 OKX 分流至美国站 (/en-us/)，部分全球新币与 Jumpstart 公告可能受限。".to_string(),
-                    );
-                }
-                let parsed = parse_announcements_from_html(&html, category);
-                if parsed.is_empty() {
-                    errors.push(format!(
-                        "{}: 页面返回成功但未解析到公告条目",
-                        category.label()
-                    ));
-                }
-                for item in parsed {
-                    let dedup_key = if !item.path.is_empty() {
-                        item.path.trim_end_matches('/').to_lowercase()
-                    } else {
-                        item.title.trim().to_lowercase()
-                    };
-                    if let Some(&idx) = seen_index.get(&dedup_key) {
-                        let existing = &mut all_items[idx];
-                        if !existing.categories.contains(&item.category) {
-                            existing.categories.push(item.category);
-                        }
-                        if existing.published.is_empty() && !item.published.is_empty() {
-                            existing.published = item.published;
-                        }
-                        if existing.published_ts.is_none() && item.published_ts.is_some() {
-                            existing.published_ts = item.published_ts;
-                        }
-                    } else {
-                        let idx = all_items.len();
-                        seen_index.insert(dedup_key, idx);
-                        all_items.push(item);
-                    }
-                }
+    match fetch_via_worker(&client, NEW_LISTINGS_PATH, ts) {
+        Ok((html, is_us_redirect)) => {
+            if is_us_redirect {
+                geo_warning = Some(
+                    "检测到中转出口被 OKX 分流至美国站 (/en-us/)，部分全球永续合约公告可能受限。"
+                        .to_string(),
+                );
             }
-            Err(err) => errors.push(format!("{}: {err}", category.label())),
+            let parsed = parse_announcements_from_html(&html);
+            if parsed.is_empty() {
+                errors.push("新币上线页面返回成功但未解析到公告条目".to_string());
+            }
+            for item in parsed {
+                let dedup_key = if !item.path.is_empty() {
+                    item.path.trim_end_matches('/').to_lowercase()
+                } else {
+                    item.title.trim().to_lowercase()
+                };
+                if seen_keys.insert(dedup_key, ()).is_some() {
+                    continue;
+                }
+                if !is_main_perpetual_listing(&item.title) {
+                    filtered_non_perp += 1;
+                    continue;
+                }
+                all_items.push(item);
+            }
         }
+        Err(err) => errors.push(format!("拉取公告列表失败: {err}")),
     }
 
-    // 针对新币上线和 Jumpstart 公告（最多分析最新 12 篇未缓存正文）提取精确上市/开盘时间
+    // 针对过滤后的主站永续合约上新公告（最多分析最新 15 篇未缓存正文）提取精确上市/开盘时间
     let mut detail_fetched = 0usize;
     for item in &mut all_items {
         if let Some(cached) = detail_cache.get(&item.path) {
@@ -283,9 +225,7 @@ pub fn fetch_all_announcements(
             continue;
         }
 
-        let should_inspect = matches!(item.category, Category::NewListings | Category::Jumpstart)
-            || title_looks_like_listing(&item.title);
-        if !should_inspect || detail_fetched >= 12 {
+        if detail_fetched >= 15 {
             continue;
         }
 
@@ -324,20 +264,49 @@ pub fn fetch_all_announcements(
     FetchReport {
         items: all_items,
         detail_cache,
+        filtered_non_perp,
         geo_warning,
         errors,
         fetched_at,
     }
 }
 
-fn title_looks_like_listing(title: &str) -> bool {
+fn is_main_perpetual_listing(title: &str) -> bool {
     let lower = title.to_lowercase();
+
+    // 排除欧洲 EEA 专属 X-合约(上限10x)、Exchange OS 链上市场、Jumpstart、下线/置换/维护等非主站永续上新
+    const EXCLUDED: &[&str] = &[
+        "x-合约",
+        "x-perp",
+        "xperp",
+        "exchange os",
+        "链上永续",
+        "jumpstart",
+        "下线",
+        "下架",
+        "delist",
+        "置换",
+        "更名",
+        "迁移",
+        "post-only",
+        "维护",
+        "调整",
+        "暂停",
+    ];
+    if EXCLUDED.iter().any(|kw| lower.contains(kw)) {
+        return false;
+    }
+
+    let is_perp =
+        title.contains("永续合约") || title.contains("盘前永续") || lower.contains("perpetual");
+    if !is_perp {
+        return false;
+    }
+
     title.contains("上线")
         || title.contains("开盘")
-        || title.contains("打新")
-        || lower.contains("jumpstart")
         || lower.contains("to list")
-        || lower.contains("will launch")
+        || lower.contains("launch")
 }
 
 fn strip_html_to_text(html: &str) -> String {
@@ -544,7 +513,7 @@ fn build_listing_info(
     })
 }
 
-fn parse_announcements_from_html(html: &str, category: Category) -> Vec<Announcement> {
+fn parse_announcements_from_html(html: &str) -> Vec<Announcement> {
     let items = extract_from_embedded_json(html, category);
     if !items.is_empty() {
         return items;
@@ -616,8 +585,6 @@ fn collect_articles_recursive(
                         published_ts,
                         listing_ts: None,
                         listing_time_text: None,
-                        category,
-                        categories: vec![category],
                         is_new: false,
                     });
                 }
@@ -707,8 +674,6 @@ fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> 
                 published_ts,
                 listing_ts: None,
                 listing_time_text: None,
-                category,
-                categories: vec![category],
                 is_new: false,
             });
         }

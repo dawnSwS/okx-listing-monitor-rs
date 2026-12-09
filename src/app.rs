@@ -1,5 +1,5 @@
 use crate::fetcher::{
-    Announcement, Category, FetchReport, ListingTimeInfo, TimeFilter, fetch_all_announcements,
+    Announcement, FetchReport, ListingTimeInfo, TimeFilter, fetch_all_announcements,
 };
 use chrono::Utc;
 use eframe::egui;
@@ -27,7 +27,7 @@ pub struct OkxMonitorApp {
     items: Vec<Announcement>,
     detail_cache: HashMap<String, ListingTimeInfo>,
     known_titles: HashSet<String>,
-    selected_category: Category,
+    filtered_non_perp: usize,
     time_filter: TimeFilter,
     hide_already_listed: bool,
     hide_unknown_time: bool,
@@ -49,8 +49,8 @@ impl OkxMonitorApp {
             items: Vec::new(),
             detail_cache: HashMap::new(),
             known_titles: HashSet::new(),
-            selected_category: Category::All,
-            time_filter: TimeFilter::Days7,
+            filtered_non_perp: 0,
+            time_filter: TimeFilter::Days30,
             hide_already_listed: true,
             hide_unknown_time: false,
             last_refresh: None,
@@ -94,6 +94,7 @@ impl OkxMonitorApp {
 
                 self.items = report.items;
                 self.detail_cache = report.detail_cache;
+                self.filtered_non_perp = report.filtered_non_perp;
                 self.geo_warning = report.geo_warning;
                 self.errors = report.errors;
                 self.last_refresh_label = report.fetched_at;
@@ -149,7 +150,7 @@ impl eframe::App for OkxMonitorApp {
 
                 ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new("OKX 新币打新监控")
+                        egui::RichText::new("OKX 永续上新监控")
                             .size(21.0)
                             .strong()
                             .color(TEXT_PRIMARY),
@@ -184,6 +185,14 @@ impl eframe::App for OkxMonitorApp {
                     );
                     if self.hide_already_listed {
                         pill_badge(ui, &format!("已屏蔽上市 {listed_count}"), TEXT_MUTED, BG_CARD);
+                    }
+                    if self.filtered_non_perp > 0 {
+                        pill_badge(
+                            ui,
+                            &format!("已滤非永续 {}", self.filtered_non_perp),
+                            TEXT_MUTED,
+                            BG_CARD,
+                        );
                     }
                     ui.label(
                         egui::RichText::new(format!("更新 {} · CF Workers", self.last_refresh_label))
@@ -290,30 +299,6 @@ impl eframe::App for OkxMonitorApp {
                         }
                     }
                 });
-
-                ui.add_space(6.0);
-
-                ui.horizontal_wrapped(|ui| {
-                    for cat in [
-                        Category::All,
-                        Category::NewListings,
-                        Category::Jumpstart,
-                        Category::Latest,
-                    ] {
-                        let active = self.selected_category == cat;
-                        let btn = egui::Button::new(
-                            egui::RichText::new(cat.label())
-                                .size(13.5)
-                                .strong()
-                                .color(if active { BG_CANVAS } else { TEXT_PRIMARY }),
-                        )
-                        .fill(if active { ACCENT_BLUE } else { BG_CARD })
-                        .corner_radius(8.0);
-                        if ui.add(btn).clicked() {
-                            self.selected_category = cat;
-                        }
-                    }
-                });
             });
 
         let central_frame = egui::Frame::new()
@@ -362,9 +347,6 @@ impl eframe::App for OkxMonitorApp {
                     .items
                     .iter()
                     .filter(|item| {
-                        if !item.matches_category(self.selected_category) {
-                            return false;
-                        }
                         if self.hide_already_listed && item.is_already_listed(now_ts) {
                             return false;
                         }
@@ -386,22 +368,22 @@ impl eframe::App for OkxMonitorApp {
                     ui.vertical_centered(|ui| {
                         if self.is_loading {
                             ui.label(
-                                egui::RichText::new("正在通过 CF Workers 拉取并解析上市时间...")
+                                egui::RichText::new("正在拉取并解析主站永续合约上市时间...")
                                     .size(15.5)
                                     .color(TEXT_MUTED),
                             );
                         } else {
                             ui.label(
-                                egui::RichText::new("当前筛选条件下暂无公告")
+                                egui::RichText::new("当前筛选条件下暂无主站永续合约上新")
                                     .size(16.0)
                                     .color(TEXT_PRIMARY),
                             );
                             ui.add_space(6.0);
                             ui.label(
                                 egui::RichText::new(
-                                    "可关闭「屏蔽已上市」或放宽时间范围查看历史公告",
+                                    "已自动屏蔽 X-合约、现货、Exchange OS 与 Jumpstart；可关闭「屏蔽已上市」查看历史永续上新",
                                 )
-                                .size(13.5)
+                                .size(13.0)
                                 .color(TEXT_MUTED),
                             );
                         }
@@ -440,16 +422,12 @@ impl eframe::App for OkxMonitorApp {
                                         pill_badge(ui, "NEW", BG_CANVAS, ACCENT_GREEN);
                                     }
 
-                                    let (cat_fg, cat_bg) = match item.category {
-                                        Category::Jumpstart => {
-                                            (ACCENT_AMBER, egui::Color32::from_rgb(66, 46, 12))
-                                        }
-                                        Category::NewListings => {
-                                            (ACCENT_BLUE, egui::Color32::from_rgb(14, 45, 70))
-                                        }
-                                        _ => (TEXT_MUTED, egui::Color32::from_rgb(30, 38, 52)),
-                                    };
-                                    pill_badge(ui, item.category.short_tag(), cat_fg, cat_bg);
+                                    pill_badge(
+                                        ui,
+                                        "永续合约",
+                                        ACCENT_BLUE,
+                                        egui::Color32::from_rgb(14, 45, 70),
+                                    );
 
                                     if let Some(secs) = countdown {
                                         pill_badge(
