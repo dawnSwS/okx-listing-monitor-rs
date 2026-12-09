@@ -42,6 +42,20 @@ target_sdk_version = 34
 label = "OKX 新币监控"
 icon = "@mipmap/ic_launcher"
 
+[[package.metadata.android.application.activity]]
+name = "android.app.NativeActivity"
+label = "OKX 新币监控"
+exported = true
+config_changes = "orientation|keyboardHidden|screenSize|screenLayout|smallestScreenSize"
+window_soft_input_mode = "stateAlwaysHidden|adjustResize"
+launch_mode = "singleTask"
+intent_filter = [
+  { actions = ["android.intent.action.MAIN"], categories = ["android.intent.category.LAUNCHER"] }
+]
+meta_data = [
+  { name = "android.app.lib_name", value = "okx_listing_monitor" }
+]
+
 [package.metadata.android.signing.release]
 path = "release.keystore"
 keystore_password = "android"
