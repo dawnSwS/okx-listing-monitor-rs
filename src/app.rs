@@ -1,4 +1,4 @@
-use crate::fetcher::{fetch_all_announcements, Announcement, Category, FetchReport};
+use crate::fetcher::{fetch_all_announcements, Announcement, Category, FetchReport, RouteMode};
 use eframe::egui;
 use std::collections::HashSet;
 use std::sync::mpsc::{self, Receiver};
@@ -9,8 +9,10 @@ const EMBEDDED_CJK_FONT: &[u8] = include_bytes!("../assets/cjk.ttc");
 
 pub struct OkxMonitorApp {
     items: Vec<Announcement>,
-    known_urls: HashSet<String>,
+    known_titles: HashSet<String>,
     selected_category: Category,
+    route_mode: RouteMode,
+    route_summary: String,
     keyword: String,
     auto_refresh_secs: u64,
     last_refresh: Option<Instant>,
@@ -29,8 +31,10 @@ impl OkxMonitorApp {
 
         let mut app = Self {
             items: Vec::new(),
-            known_urls: HashSet::new(),
+            known_titles: HashSet::new(),
             selected_category: Category::All,
+            route_mode: RouteMode::Auto,
+            route_summary: "等待首次拉取".to_string(),
             keyword: String::new(),
             auto_refresh_secs: 60,
             last_refresh: None,
@@ -50,10 +54,11 @@ impl OkxMonitorApp {
             return;
         }
         self.is_loading = true;
+        let mode = self.route_mode;
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         thread::spawn(move || {
-            let report = fetch_all_announcements();
+            let report = fetch_all_announcements(mode);
             let _ = tx.send(report);
         });
     }
@@ -65,16 +70,17 @@ impl OkxMonitorApp {
         };
 
         if let Some(mut report) = result {
-            let is_first_load = self.known_urls.is_empty();
+            let is_first_load = self.known_titles.is_empty();
             for item in &mut report.items {
-                if !is_first_load && !self.known_urls.contains(&item.url) {
+                if !is_first_load && !self.known_titles.contains(&item.title) {
                     item.is_new = true;
                 }
-                self.known_urls.insert(item.url.clone());
+                self.known_titles.insert(item.title.clone());
             }
 
             self.items = report.items;
             self.geo_warning = report.geo_warning;
+            self.route_summary = report.route_summary;
             self.errors = report.errors;
             self.last_refresh_label = report.fetched_at;
             self.last_refresh = Some(Instant::now());
@@ -96,11 +102,9 @@ impl eframe::App for OkxMonitorApp {
             }
         }
 
-        // 定时唤醒 UI 以检查后台线程或自动刷新
         ctx.request_repaint_after(Duration::from_secs(1));
 
         egui::TopBottomPanel::top("top_bar").show(ctx, |ui| {
-            // 预留安卓状态栏安全距离
             ui.add_space(32.0);
             ui.horizontal_wrapped(|ui| {
                 ui.heading("OKX 新币打新监控");
@@ -115,11 +119,27 @@ impl eframe::App for OkxMonitorApp {
                 });
             });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 ui.label(format!("更新: {}", self.last_refresh_label));
                 ui.separator();
-                ui.label("自动轮询:");
+                ui.weak(format!("线路: {}", self.route_summary));
+            });
+
+            ui.add_space(4.0);
+            ui.horizontal_wrapped(|ui| {
+                ui.label("源:");
+                for mode in [RouteMode::Auto, RouteMode::MirrorOnly, RouteMode::WorkerOnly] {
+                    if ui
+                        .selectable_label(self.route_mode == mode, mode.label())
+                        .clicked()
+                    {
+                        self.route_mode = mode;
+                        self.trigger_fetch();
+                    }
+                }
+                ui.separator();
+                ui.label("轮询:");
                 for &(secs, text) in &[(30, "30s"), (60, "60s"), (300, "5m"), (0, "关")] {
                     if ui
                         .selectable_label(self.auto_refresh_secs == secs, text)
@@ -130,7 +150,7 @@ impl eframe::App for OkxMonitorApp {
                 }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for cat in [
                     Category::All,
@@ -147,7 +167,7 @@ impl eframe::App for OkxMonitorApp {
                 }
             });
 
-            ui.add_space(6.0);
+            ui.add_space(4.0);
             ui.horizontal(|ui| {
                 ui.label("筛选:");
                 ui.add(
@@ -201,9 +221,9 @@ impl eframe::App for OkxMonitorApp {
             if filtered.is_empty() {
                 ui.add_space(24.0);
                 if self.is_loading {
-                    ui.label("正在拉取 OKX 公开公告页面...");
+                    ui.label("正在拉取 OKX 公告（镜像站优先，失败自动切换 CF 中转）...");
                 } else {
-                    ui.label("暂无匹配的公告，请点击“立即刷新”或检查网络与代理节点。");
+                    ui.label("暂无匹配的公告，请点击“立即刷新”或切换数据源线路。");
                 }
                 return;
             }
@@ -284,14 +304,14 @@ fn setup_mobile_style(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::dark());
     let mut style = (*ctx.style()).clone();
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 8.0);
+    style.spacing.button_padding = egui::vec2(10.0, 7.0);
     style.text_styles.insert(
         egui::TextStyle::Body,
         egui::FontId::new(15.0, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Button,
-        egui::FontId::new(15.0, egui::FontFamily::Proportional),
+        egui::FontId::new(14.0, egui::FontFamily::Proportional),
     );
     style.text_styles.insert(
         egui::TextStyle::Heading,

@@ -13,6 +13,18 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
+      - name: Verify Cloudflare WAF & Workers relay protection
+        env:
+          OKX_RELAY_KEY: ${{ secrets.OKX_RELAY_KEY }}
+        run: |
+          NO_HDR_CODE=$(curl -s -o /dev/null -w "%{http_code}" "https://okx-relay.xkmcr.indevs.in/zh-hans/help/section/announcements-new-listings")
+          echo "Without secret header HTTP status: ${NO_HDR_CODE}"
+          if [ "${NO_HDR_CODE}" != "403" ]; then
+            echo "::warning::Expected 403 from WAF without header, got ${NO_HDR_CODE}"
+          fi
+          WITH_HDR_CODE=$(curl -s -o /dev/null -w "%{http_code}" -H "x-okx-relay-key: ${OKX_RELAY_KEY}" "https://okx-relay.xkmcr.indevs.in/zh-hans/help/section/announcements-new-listings")
+          echo "With secret header HTTP status: ${WITH_HDR_CODE}"
+
       - name: Install CJK font for egui embedding
         run: |
           sudo apt-get update
@@ -61,6 +73,8 @@ jobs:
             -dname "CN=OKXMonitor, OU=Dev, O=OKXMonitor, L=NA, ST=NA, C=US"
 
       - name: Build Android APK
+        env:
+          OKX_RELAY_KEY: ${{ secrets.OKX_RELAY_KEY }}
         run: |
           cargo apk2 build --release --lib
           find target -name "*.apk" -ls

@@ -1,10 +1,34 @@
 use chrono::{DateTime, Local, TimeZone};
 use regex::Regex;
 use reqwest::blocking::Client;
-use reqwest::header::{HeaderMap, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, USER_AGENT};
+use reqwest::header::{
+    HeaderMap, HeaderName, HeaderValue, ACCEPT, ACCEPT_LANGUAGE, CACHE_CONTROL, USER_AGENT,
+};
 use serde_json::Value;
 use std::collections::HashSet;
 use std::time::Duration;
+
+const MIRROR_ORIGIN: &str = "https://www.ouchyi.support";
+const WORKER_ORIGIN: &str = "https://okx-relay.xkmcr.indevs.in";
+const RELAY_HEADER_NAME: &str = "x-okx-relay-key";
+const RELAY_HEADER_KEY: Option<&str> = option_env!("OKX_RELAY_KEY");
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteMode {
+    Auto,
+    MirrorOnly,
+    WorkerOnly,
+}
+
+impl RouteMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            RouteMode::Auto => "自动(镜像→CF)",
+            RouteMode::MirrorOnly => "仅镜像站",
+            RouteMode::WorkerOnly => "仅CF中转",
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Category {
@@ -47,26 +71,27 @@ pub struct Announcement {
 pub struct FetchReport {
     pub items: Vec<Announcement>,
     pub geo_warning: Option<String>,
+    pub route_summary: String,
     pub errors: Vec<String>,
     pub fetched_at: String,
 }
 
-const TARGET_PAGES: &[(Category, &str)] = &[
+const TARGET_PATHS: &[(Category, &str)] = &[
     (
         Category::NewListings,
-        "https://www.okx.com/zh-hans/help/section/announcements-new-listings",
+        "/zh-hans/help/section/announcements-new-listings",
     ),
     (
         Category::Jumpstart,
-        "https://www.okx.com/zh-hans/help/section/announcements-jumpstart",
+        "/zh-hans/help/section/announcements-jumpstart",
     ),
     (
         Category::Latest,
-        "https://www.okx.com/zh-hans/help/section/announcements-latest-announcements",
+        "/zh-hans/help/section/announcements-latest-announcements",
     ),
 ];
 
-fn build_client() -> Result<Client, String> {
+fn build_client(timeout_secs: u64) -> Result<Client, String> {
     let mut headers = HeaderMap::new();
     headers.insert(
         USER_AGENT,
@@ -88,20 +113,83 @@ fn build_client() -> Result<Client, String> {
 
     Client::builder()
         .default_headers(headers)
-        .timeout(Duration::from_secs(18))
-        .connect_timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(timeout_secs))
+        .connect_timeout(Duration::from_secs(8))
         .build()
         .map_err(|e| format!("初始化 HTTP 客户端失败: {e}"))
 }
 
-pub fn fetch_all_announcements() -> FetchReport {
+fn fetch_single_origin(
+    client: &Client,
+    origin: &str,
+    path: &str,
+    category: Category,
+    ts: i64,
+    with_relay_key: bool,
+) -> Result<(Vec<Announcement>, bool), String> {
+    let req_url = format!("{origin}{path}?_t={ts}");
+    let mut req = client.get(&req_url);
+
+    if with_relay_key {
+        let key = RELAY_HEADER_KEY
+            .filter(|k| !k.is_empty())
+            .ok_or_else(|| "APK 未内置 OKX_RELAY_KEY，无法通过 WAF 验证".to_string())?;
+        let h_name = HeaderName::from_static(RELAY_HEADER_NAME);
+        let h_val = HeaderValue::from_str(key).map_err(|e| format!("请求头格式无效: {e}"))?;
+        req = req.header(h_name, h_val);
+    }
+
+    let resp = req.send().map_err(|e| format!("网络请求失败: {e}"))?;
+    let final_url = resp.url().to_string();
+    let upstream_hdr = resp
+        .headers()
+        .get("x-upstream-url")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("")
+        .to_string();
+
+    let is_us_redirect = final_url.contains("/en-us/") || upstream_hdr.contains("/en-us/");
+
+    let status = resp.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+
+    let html = resp.text().map_err(|e| format!("读取响应失败: {e}"))?;
+    let link_base = if with_relay_key {
+        "https://www.okx.com"
+    } else {
+        MIRROR_ORIGIN
+    };
+    let parsed = parse_announcements_from_html(&html, category, link_base);
+    if parsed.is_empty() {
+        return Err("页面返回成功但未解析到公告条目".to_string());
+    }
+
+    Ok((parsed, is_us_redirect))
+}
+
+pub fn fetch_all_announcements(mode: RouteMode) -> FetchReport {
     let fetched_at = Local::now().format("%H:%M:%S").to_string();
-    let client = match build_client() {
+    let mirror_client = match build_client(10) {
         Ok(c) => c,
         Err(e) => {
             return FetchReport {
                 items: Vec::new(),
                 geo_warning: None,
+                route_summary: "初始化失败".to_string(),
+                errors: vec![e],
+                fetched_at,
+            };
+        }
+    };
+    let worker_client = match build_client(18) {
+        Ok(c) => c,
+        Err(e) => {
+            return FetchReport {
+                items: Vec::new(),
+                geo_warning: None,
+                route_summary: "初始化失败".to_string(),
                 errors: vec![e],
                 fetched_at,
             };
@@ -109,71 +197,114 @@ pub fn fetch_all_announcements() -> FetchReport {
     };
 
     let mut all_items = Vec::new();
-    let mut seen_urls = HashSet::new();
+    let mut seen_keys = HashSet::new();
     let mut geo_warning = None;
     let mut errors = Vec::new();
+    let mut mirror_hits = 0usize;
+    let mut worker_hits = 0usize;
 
     let ts = Local::now().timestamp_millis();
 
-    for &(category, base_url) in TARGET_PAGES {
-        let req_url = format!("{base_url}?_t={ts}");
-        match client.get(&req_url).send() {
-            Ok(resp) => {
-                let final_url = resp.url().to_string();
-                if final_url.contains("/en-us/") {
-                    geo_warning = Some(
-                        "检测到当前出口 IP 被 OKX 重定向至美国站 (/en-us/)，Jumpstart 与部分全球新币公告可能缺失，建议切换非受限代理节点。".to_string(),
-                    );
-                }
-                let status = resp.status();
-                if !status.is_success() {
-                    errors.push(format!("{}: HTTP {}", category.label(), status.as_u16()));
-                    continue;
-                }
-                match resp.text() {
-                    Ok(html) => {
-                        let parsed = parse_announcements_from_html(&html, category);
-                        if parsed.is_empty() {
-                            errors.push(format!(
-                                "{}: 页面返回成功但未解析到公告条目（可能触发了风控或页面结构更新）",
-                                category.label()
-                            ));
-                        }
-                        for item in parsed {
-                            let dedup_key = format!("{}|{}", item.category.short_tag(), item.url);
-                            if seen_urls.insert(dedup_key) {
-                                all_items.push(item);
+    for &(category, path) in TARGET_PATHS {
+        let result = match mode {
+            RouteMode::MirrorOnly => {
+                fetch_single_origin(&mirror_client, MIRROR_ORIGIN, path, category, ts, false)
+                    .map(|r| {
+                        mirror_hits += 1;
+                        r
+                    })
+                    .map_err(|e| format!("{} [镜像站]: {e}", category.label()))
+            }
+            RouteMode::WorkerOnly => {
+                fetch_single_origin(&worker_client, WORKER_ORIGIN, path, category, ts, true)
+                    .map(|r| {
+                        worker_hits += 1;
+                        r
+                    })
+                    .map_err(|e| format!("{} [CF中转]: {e}", category.label()))
+            }
+            RouteMode::Auto => {
+                match fetch_single_origin(&mirror_client, MIRROR_ORIGIN, path, category, ts, false)
+                {
+                    Ok(r) => {
+                        mirror_hits += 1;
+                        Ok(r)
+                    }
+                    Err(mirror_err) => {
+                        match fetch_single_origin(
+                            &worker_client,
+                            WORKER_ORIGIN,
+                            path,
+                            category,
+                            ts,
+                            true,
+                        ) {
+                            Ok(r) => {
+                                worker_hits += 1;
+                                Ok(r)
                             }
+                            Err(worker_err) => Err(format!(
+                                "{}: 镜像站失败({mirror_err})，CF中转失败({worker_err})",
+                                category.label()
+                            )),
                         }
                     }
-                    Err(e) => errors.push(format!("{} 读取响应失败: {e}", category.label())),
                 }
             }
-            Err(e) => errors.push(format!("{} 请求失败: {e}", category.label())),
+        };
+
+        match result {
+            Ok((parsed, is_us_redirect)) => {
+                if is_us_redirect {
+                    geo_warning = Some(
+                        "检测到中转或当前出口被 OKX 分流至美国站 (/en-us/)，部分全球新币与 Jumpstart 公告可能受限。".to_string(),
+                    );
+                }
+                for item in parsed {
+                    let dedup_key = format!("{}|{}", item.category.short_tag(), item.title);
+                    if seen_keys.insert(dedup_key) {
+                        all_items.push(item);
+                    }
+                }
+            }
+            Err(err) => errors.push(err),
         }
     }
+
+    let route_summary = match (mirror_hits, worker_hits) {
+        (m, 0) if m > 0 => format!("镜像站 ouchyi.support ({m}/3)"),
+        (0, w) if w > 0 => format!("CF Workers 中转 ({w}/3)"),
+        (m, w) if m > 0 && w > 0 => format!("镜像站({m}) + CF中转({w})"),
+        _ => "全部线路失败".to_string(),
+    };
 
     FetchReport {
         items: all_items,
         geo_warning,
+        route_summary,
         errors,
         fetched_at,
     }
 }
 
-fn parse_announcements_from_html(html: &str, category: Category) -> Vec<Announcement> {
-    // 策略 1：优先提取页面内嵌 SSR JSON（如 <script id="appState"> 或 __NEXT_DATA__）
-    let mut items = extract_from_embedded_json(html, category);
+fn parse_announcements_from_html(
+    html: &str,
+    category: Category,
+    link_base: &str,
+) -> Vec<Announcement> {
+    let mut items = extract_from_embedded_json(html, category, link_base);
     if !items.is_empty() {
         return items;
     }
-
-    // 策略 2：兜底解析帮助中心文章链接 <a href=".../help/...">
-    items = extract_from_html_links(html, category);
+    items = extract_from_html_links(html, category, link_base);
     items
 }
 
-fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcement> {
+fn extract_from_embedded_json(
+    html: &str,
+    category: Category,
+    link_base: &str,
+) -> Vec<Announcement> {
     let script_re = Regex::new(
         r#"(?s)<script[^>]+id=["'](?:appState|__NEXT_DATA__)["'][^>]*>(.*?)</script>"#,
     )
@@ -186,7 +317,7 @@ fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcemen
         for caps in re.captures_iter(html) {
             if let Some(raw_json) = caps.get(1) {
                 if let Ok(val) = serde_json::from_str::<Value>(raw_json.as_str().trim()) {
-                    collect_articles_recursive(&val, category, &mut out, &mut seen);
+                    collect_articles_recursive(&val, category, link_base, &mut out, &mut seen);
                 }
             }
         }
@@ -198,13 +329,14 @@ fn extract_from_embedded_json(html: &str, category: Category) -> Vec<Announcemen
 fn collect_articles_recursive(
     val: &Value,
     category: Category,
+    link_base: &str,
     out: &mut Vec<Announcement>,
     seen: &mut HashSet<String>,
 ) {
     match val {
         Value::Array(arr) => {
             for v in arr {
-                collect_articles_recursive(v, category, out, seen);
+                collect_articles_recursive(v, category, link_base, out, seen);
             }
         }
         Value::Object(map) => {
@@ -226,7 +358,7 @@ fn collect_articles_recursive(
                     && !raw_link.contains("/section/")
                     && !raw_link.starts_with('#')
                 {
-                    let url = normalize_help_url(&raw_link);
+                    let url = normalize_help_url(&raw_link, link_base);
                     if url.contains("/help/") && seen.insert(url.clone()) {
                         let published = extract_publish_time(map);
                         out.push(Announcement {
@@ -241,7 +373,7 @@ fn collect_articles_recursive(
             }
 
             for v in map.values() {
-                collect_articles_recursive(v, category, out, seen);
+                collect_articles_recursive(v, category, link_base, out, seen);
             }
         }
         _ => {}
@@ -277,7 +409,7 @@ fn format_timestamp_ms(ts: i64) -> Option<String> {
     Some(dt.format("%Y-%m-%d %H:%M").to_string())
 }
 
-fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> {
+fn extract_from_html_links(html: &str, category: Category, link_base: &str) -> Vec<Announcement> {
     let link_re = match Regex::new(
         r#"(?s)<a[^>]+href=["']([^"']*/help/[^"']+)["'][^>]*>(.*?)</a>"#,
     ) {
@@ -307,7 +439,7 @@ fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> 
         if title.chars().count() < 8 {
             continue;
         }
-        let url = normalize_help_url(href);
+        let url = normalize_help_url(href, link_base);
         if seen.insert(url.clone()) {
             out.push(Announcement {
                 title,
@@ -322,12 +454,12 @@ fn extract_from_html_links(html: &str, category: Category) -> Vec<Announcement> 
     out
 }
 
-fn normalize_help_url(raw: &str) -> String {
+fn normalize_help_url(raw: &str, link_base: &str) -> String {
     if raw.starts_with("http://") || raw.starts_with("https://") {
         raw.to_string()
     } else if raw.starts_with('/') {
-        format!("https://www.okx.com{raw}")
+        format!("{link_base}{raw}")
     } else {
-        format!("https://www.okx.com/zh-hans/help/{raw}")
+        format!("{link_base}/zh-hans/help/{raw}")
     }
 }
