@@ -144,7 +144,20 @@ fn build_client() -> Result<Client, String> {
     );
     headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache"));
 
+    let roots = rustls::RootCertStore {
+        roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+    };
+    let mut tls_config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .map_err(|e| format!("初始化 TLS 协议版本失败: {e}"))?
+    .with_root_certificates(roots)
+    .with_no_client_auth();
+    tls_config.alpn_protocols = vec![b"http/1.1".to_vec()];
+
     Client::builder()
+        .use_preconfigured_tls(tls_config)
         .http1_only()
         .default_headers(headers)
         .timeout(Duration::from_secs(18))

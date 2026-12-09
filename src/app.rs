@@ -80,25 +80,34 @@ impl OkxMonitorApp {
     }
 
     fn poll_fetch_result(&mut self) {
-        let result = self.rx.as_ref().and_then(|rx| rx.try_recv().ok());
+        let recv_state = self.rx.as_ref().map(|rx| rx.try_recv());
 
-        if let Some(mut report) = result {
-            let is_first_load = self.known_titles.is_empty();
-            for item in &mut report.items {
-                if !is_first_load && !self.known_titles.contains(&item.title) {
-                    item.is_new = true;
+        match recv_state {
+            Some(Ok(mut report)) => {
+                let is_first_load = self.known_titles.is_empty();
+                for item in &mut report.items {
+                    if !is_first_load && !self.known_titles.contains(&item.title) {
+                        item.is_new = true;
+                    }
+                    self.known_titles.insert(item.title.clone());
                 }
-                self.known_titles.insert(item.title.clone());
-            }
 
-            self.items = report.items;
-            self.detail_cache = report.detail_cache;
-            self.geo_warning = report.geo_warning;
-            self.errors = report.errors;
-            self.last_refresh_label = report.fetched_at;
-            self.last_refresh = Some(Instant::now());
-            self.is_loading = false;
-            self.rx = None;
+                self.items = report.items;
+                self.detail_cache = report.detail_cache;
+                self.geo_warning = report.geo_warning;
+                self.errors = report.errors;
+                self.last_refresh_label = report.fetched_at;
+                self.last_refresh = Some(Instant::now());
+                self.is_loading = false;
+                self.rx = None;
+            }
+            Some(Err(mpsc::TryRecvError::Disconnected)) => {
+                self.errors = vec!["后台抓取线程异常退出，请点击右上角「刷新」重试".to_string()];
+                self.last_refresh = Some(Instant::now());
+                self.is_loading = false;
+                self.rx = None;
+            }
+            Some(Err(mpsc::TryRecvError::Empty)) | None => {}
         }
     }
 }

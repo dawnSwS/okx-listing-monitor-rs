@@ -1,6 +1,6 @@
 [package]
 name = "okx_listing_monitor"
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 description = "Pure Rust Android APK for monitoring OKX new listings and Jumpstart announcements via WAF-protected Cloudflare Workers"
 
@@ -16,6 +16,8 @@ egui = "*"
 eframe = { version = "*", default-features = false, features = ["android-native-activity", "glow"] }
 winit = "*"
 reqwest = { version = "*", default-features = false, features = ["blocking", "rustls", "gzip", "deflate", "brotli"] }
+rustls = { version = "*", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-roots = "*"
 serde = { version = "*", features = ["derive"] }
 serde_json = "*"
 regex = "*"
